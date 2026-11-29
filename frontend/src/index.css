@@ -1,0 +1,86 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root,
+[data-theme="midnight"] {
+  --bg-canvas: #090A0F;
+  --bg-surface: #131620;
+  --bg-elevated: #1A1E2C;
+  --bg-input: #090A0F;
+  --border-subtle: #1F2433;
+  --text-primary: #F8FAFC;
+  --text-secondary: #94A3B8;
+}
+
+[data-theme="oled"] {
+  --bg-canvas: #000000;
+  --bg-surface: #0A0A0D;
+  --bg-elevated: #121218;
+  --bg-input: #000000;
+  --border-subtle: #1C1C24;
+  --text-primary: #FFFFFF;
+  --text-secondary: #A1A1AA;
+}
+
+[data-theme="light"] {
+  --bg-canvas: #EEF2F6;
+  --bg-surface: #FFFFFF;
+  --bg-elevated: #F8FAFC;
+  --bg-input: #F1F5F9;
+  --border-subtle: #CBD5E1;
+  --text-primary: #0F172A;
+  --text-secondary: #475569;
+}
+
+@layer base {
+  html {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Hiragino Sans", "Yu Gothic UI", sans-serif;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-font-smoothing: antialiased;
+    overscroll-behavior: none;
+    height: 100%;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+  }
+
+  body {
+    margin: 0;
+    height: 100dvh;
+    overflow: hidden;
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
+    user-select: none;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}
+
+/* Precision hairline scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-subtle);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(244, 63, 94, 0.65);
+}
+
+/* Safe-area utility for mobile bottom dock and reader HUD */
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
