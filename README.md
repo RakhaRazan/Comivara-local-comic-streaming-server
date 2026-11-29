@@ -6,7 +6,7 @@
 
 ## Comivara vs Komga / Kavita
 
-| Feature | Comivara | Komga | Kavita |
+| Feature | Comivara |
 | --- |
 | **Runtime & Footprint** | Single native C++17 `.exe` (~5 MB + `pdfium.dll`), zero JVM/.NET |
 | **Install & Portability** | Unzip & run anywhere, portable `data/` beside `.exe` |
