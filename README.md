@@ -7,13 +7,13 @@
 ## Comivara vs Komga / Kavita
 
 | Feature | Comivara | Komga | Kavita |
-| --- | --- | --- | --- |
-| **Runtime & Footprint** | Single native C++17 `.exe` (~5 MB + `pdfium.dll`), zero JVM/.NET | JVM (Java 17+), ~300-600 MB RAM | .NET Core, ~150-300 MB RAM |
-| **Install & Portability** | Unzip & run anywhere, portable `data/` beside `.exe` | Docker / JAR + service setup | Docker / installer + service setup |
-| **System Tray & QR Pairing** | Built-in Win32 tray icon, QR code popup, Windows auto-start | Web-only | Web-only |
-| **Incuna Reader Integration** | Optional Linked Mode shares `Incuna Reader` library & progress | Standalone only | Standalone only |
-| **Formats** | CBZ/ZIP, CBR/RAR5, CB7/7z, PDF, EPUB, image folders | CBZ, CBR, PDF, EPUB | CBZ, CBR, PDF, EPUB |
-| **Mobile & OPDS** | Mobile PWA + OPDS 1.2 + OPDS-PSE v1.1 page streaming | OPDS 1.2 + OPDS-PSE | OPDS 1.2 + OPDS-PSE |
+| --- |
+| **Runtime & Footprint** | Single native C++17 `.exe` (~5 MB + `pdfium.dll`), zero JVM/.NET |
+| **Install & Portability** | Unzip & run anywhere, portable `data/` beside `.exe` |
+| **System Tray & QR Pairing** | Built-in Win32 tray icon, QR code popup, Windows auto-start 
+| **Incuna Reader Integration** | Optional Linked Mode shares `Incuna Reader` library & progress |
+| **Formats** | CBZ/ZIP, CBR/RAR5, CB7/7z, PDF, EPUB, image folders |
+| **Mobile & OPDS** | Mobile PWA + OPDS 1.2 + OPDS-PSE v1.1 page streaming |
 
 ---
 
