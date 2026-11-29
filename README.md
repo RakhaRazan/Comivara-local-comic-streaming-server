@@ -4,13 +4,13 @@
 
 ---
 
-## Comivara vs Komga / Kavita
+## Comivara Feature:
 
 | Feature | Comivara |
-| --- | --- | --- |
+| --- | --- |
 | **Runtime & Footprint** | Single native C++17 `.exe` (~5 MB + `pdfium.dll`), zero JVM/.NET |
 | **Install & Portability** | Unzip & run anywhere, portable `data/` beside `.exe` |
-| **System Tray & QR Pairing** | Built-in Win32 tray icon, QR code popup, Windows auto-start 
+| **System Tray & QR Pairing** | Built-in Win32 tray icon, QR code popup, Windows auto-start |
 | **Incuna Reader Integration** | Optional Linked Mode shares `Incuna Reader` library & progress |
 | **Formats** | CBZ/ZIP, CBR/RAR5, CB7/7z, PDF, EPUB, image folders |
 | **Mobile & OPDS** | Mobile PWA + OPDS 1.2 + OPDS-PSE v1.1 page streaming |
