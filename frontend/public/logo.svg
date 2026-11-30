@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="cv-top" x1="12" y1="12" x2="48" y2="28" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FB7185" />
+      <stop offset="100%" stop-color="#F43F5E" />
+    </linearGradient>
+    <linearGradient id="cv-mid" x1="10" y1="24" x2="34" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F43F5E" />
+      <stop offset="100%" stop-color="#BE123C" />
+    </linearGradient>
+    <linearGradient id="cv-bot" x1="18" y1="42" x2="50" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#BE123C" />
+      <stop offset="100%" stop-color="#F43F5E" />
+    </linearGradient>
+    <linearGradient id="cv-gem" x1="40" y1="24" x2="54" y2="40" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34D399" />
+      <stop offset="100%" stop-color="#10B981" />
+    </linearGradient>
+  </defs>
+
+  <!-- Solid Midnight Base -->
+  <rect width="64" height="64" rx="14" fill="#090A0F" />
+  <rect x="1" y="1" width="62" height="62" rx="13" stroke="#1F2433" stroke-width="1.5" />
+
+  <!-- Blade 1: Upper oblique ribbon forming top of C & left arm of hidden V -->
+  <polygon points="15,28 27,12 49,12 42,21 31,21 23,31" fill="url(#cv-top)" />
+
+  <!-- Blade 2: Middle-left oblique gutter spine carving the V vertex -->
+  <polygon points="13,32 21,32 28,43 21,49 12,35" fill="url(#cv-mid)" />
+
+  <!-- Blade 3: Lower oblique ribbon forming bottom of C & right arm of hidden V -->
+  <polygon points="24,49 32,41 42,41 49,52 27,52" fill="url(#cv-bot)" />
+
+  <!-- Floating Signal Emerald diamond prism focal core in the right C opening -->
+  <polygon points="45,23 55,32 45,41 35,32" fill="url(#cv-gem)" />
+</svg>
