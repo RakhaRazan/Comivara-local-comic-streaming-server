@@ -21,6 +21,7 @@ import {
 import { api, isAbortError } from '../api/client';
 import {
   getUnifiedReaderSettings,
+  normalizeStreamQuality,
   setUnifiedReaderSetting,
 } from '../utils/readerSettings';
 import FolderBrowserModal from './FolderBrowserModal';
@@ -502,8 +503,9 @@ export default function SettingsView({
                   key={opt.value}
                   type="button"
                   onClick={() => {
-                    setStreamQuality(opt.value);
-                    setUnifiedReaderSetting('streamQuality', opt.value);
+                    const nextQuality = normalizeStreamQuality(opt.value) || '1280';
+                    setStreamQuality(nextQuality);
+                    setUnifiedReaderSetting('streamQuality', nextQuality);
                   }}
                   className={segBtn(streamQuality === opt.value)}
                 >

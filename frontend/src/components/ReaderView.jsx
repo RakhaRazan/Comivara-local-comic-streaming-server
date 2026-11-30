@@ -21,8 +21,10 @@ import { formatDisplayTitle } from '../utils/format';
 import { releaseEnhancerMemory } from '../utils/webglMangaEnhancer';
 import {
   READER_STORAGE_KEYS,
+  getDefaultStreamQuality,
   getUnifiedReaderSettings,
   normalizeFitMode,
+  normalizeStreamQuality,
   setUnifiedReaderSetting,
 } from '../utils/readerSettings';
 import { useReaderShortcuts } from '../hooks/useKeyboardShortcuts';
@@ -39,6 +41,18 @@ const NIGHT_MODE_FILTER =
 function clampZoomScale(rawScale) {
   const clamped = Math.min(4.0, Math.max(1.0, Number(rawScale)));
   return clamped <= 1.02 ? 1.0 : Number(clamped.toFixed(2));
+}
+
+function buildPageUrl(comicId, pageIndex, activeQuality, autoCrop = false) {
+  const quality = normalizeStreamQuality(activeQuality) || '1280';
+  if (comicId > 0) {
+    return api.getBookPageUrl(comicId, pageIndex, {
+      width: quality,
+      autoCrop,
+    });
+  }
+  const legacyWidth = quality === 'orig' ? 0 : Number(quality) || 1280;
+  return api.getReaderPageUrl(pageIndex, autoCrop, legacyWidth);
 }
 
 export default function ReaderView({
@@ -135,7 +149,7 @@ export default function ReaderView({
   useEffect(() => { setUnifiedReaderSetting('nightMode', nightMode); }, [nightMode]);
   useEffect(() => { setUnifiedReaderSetting('autoScrollSpeed', autoScrollSpeed); }, [autoScrollSpeed]);
 
-  // Sync live defaults if Settings changed in another tab or before opening a new comic
+  // Sync live defaults if Settings changed in another tab, SettingsView, or before opening a new comic
   useEffect(() => {
     const u = getUnifiedReaderSettings(settings);
     setStreamQuality(u.streamQuality);
@@ -149,6 +163,31 @@ export default function ReaderView({
     if (!comic.reading_dir) setDirection(u.direction);
     if (!normalizeFitMode(comic.fit_mode)) setFit(u.fit);
   }, [comic.id, comic.reading_mode, comic.reading_dir, comic.fit_mode, settings]);
+
+  useEffect(() => {
+    const syncQuality = (nextRaw) => {
+      const normalized = normalizeStreamQuality(nextRaw);
+      if (normalized) {
+        setStreamQuality((prev) => (prev === normalized ? prev : normalized));
+      }
+    };
+    const onCustomSetting = (e) => {
+      if (e?.detail?.key === 'streamQuality') {
+        syncQuality(e.detail.value);
+      }
+    };
+    const onStorage = (e) => {
+      if (e.key === READER_STORAGE_KEYS.streamQuality) {
+        syncQuality(e.newValue);
+      }
+    };
+    window.addEventListener('comivara:reader-setting-changed', onCustomSetting);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener('comivara:reader-setting-changed', onCustomSetting);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
 
   const handleLayoutChange = useCallback((nextLayout) => {
     setLayout(nextLayout);
@@ -230,24 +269,32 @@ export default function ReaderView({
   }, [comic.id, comic.path, activeShelfId, t]);
 
   const pageCount = session?.page_count || 0;
-  const effectiveStreamWidth =
-    zoom > 1.3 && streamQuality !== 'orig' && streamQuality !== '2560'
-      ? '2560'
-      : streamQuality;
+  const activeQuality = normalizeStreamQuality(streamQuality) || getDefaultStreamQuality();
+  const effectiveLayout = isMobile && layout === 'dual' ? 'single' : layout;
 
   const getPageUrl = useCallback(
-    (idx) => {
-      if (comic.id > 0) {
-        return api.getBookPageUrl(comic.id, idx, {
-          width: effectiveStreamWidth,
-          autoCrop,
-        });
-      }
-      const legacyWidth = effectiveStreamWidth === 'orig' ? 0 : Number(effectiveStreamWidth) || 1800;
-      return api.getReaderPageUrl(idx, autoCrop, legacyWidth);
-    },
-    [comic.id, autoCrop, effectiveStreamWidth]
+    (idx) => buildPageUrl(comic.id, idx, activeQuality, autoCrop),
+    [comic.id, activeQuality, autoCrop]
   );
+
+  const preloadedImagesRef = useRef(new Map());
+
+  const clearPreloadedImages = useCallback((keepUrls = null) => {
+    const cache = preloadedImagesRef.current;
+    for (const [url, img] of cache.entries()) {
+      if (!keepUrls || !keepUrls.has(url)) {
+        img.onload = null;
+        img.src = '';
+        cache.delete(url);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearPreloadedImages(null);
+    };
+  }, [clearPreloadedImages]);
 
   const markWidePageIfSpread = useCallback((idx, img) => {
     if (!img || !img.naturalWidth || !img.naturalHeight) return;
@@ -273,15 +320,65 @@ export default function ReaderView({
   }, []);
 
   useEffect(() => {
-    if (!session || pageCount <= 0 || layout === 'vertical') return;
-    [currentPage + 1, currentPage + 2, currentPage + 3, currentPage - 1].forEach((idx) => {
+    if (!session || pageCount <= 0) {
+      clearPreloadedImages(null);
+      return undefined;
+    }
+
+    const offsets = effectiveLayout === 'dual' ? [1, 2, 3] : [1, 2];
+    const targets = [];
+    const targetUrlSet = new Set();
+    for (const off of offsets) {
+      const idx = currentPage + off;
       if (idx >= 0 && idx < pageCount) {
-        const img = new Image();
-        img.onload = () => markWidePageIfSpread(idx, img);
-        img.src = getPageUrl(idx);
+        const url = buildPageUrl(comic.id, idx, activeQuality, autoCrop);
+        targets.push({ idx, url });
+        targetUrlSet.add(url);
       }
-    });
-  }, [session, pageCount, currentPage, layout, getPageUrl, markWidePageIfSpread]);
+    }
+
+    // Immediately drop outdated preloaded Image references on rapid page jumps / quality / book changes
+    clearPreloadedImages(targetUrlSet);
+
+    if (targets.length === 0) return undefined;
+
+    const timer = setTimeout(() => {
+      const cache = preloadedImagesRef.current;
+      for (const { idx, url } of targets) {
+        if (cache.has(url)) continue;
+        const img = new Image();
+        img.decoding = 'async';
+        img.onload = () => markWidePageIfSpread(idx, img);
+        img.src = url;
+        img.decode().catch(() => {});
+        cache.set(url, img);
+
+        while (cache.size > 4) {
+          const oldestUrl = cache.keys().next().value;
+          const oldestImg = cache.get(oldestUrl);
+          if (oldestImg) {
+            oldestImg.onload = null;
+            oldestImg.src = '';
+          }
+          cache.delete(oldestUrl);
+        }
+      }
+    }, 50);
+
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [
+    session,
+    comic.id,
+    pageCount,
+    currentPage,
+    activeQuality,
+    autoCrop,
+    effectiveLayout,
+    markWidePageIfSpread,
+    clearPreloadedImages,
+  ]);
 
   const getDualPairStart = useCallback(
     (page) => {
@@ -293,8 +390,6 @@ export default function ReaderView({
     },
     [coverOffset]
   );
-
-  const effectiveLayout = isMobile && layout === 'dual' ? 'single' : layout;
 
   const spreadPages = [];
   if (pageCount > 0 && effectiveLayout !== 'vertical') {
@@ -878,7 +973,7 @@ export default function ReaderView({
             >
               {Array.from({ length: pageCount }, (_, idx) => (
                 <VerticalPageSlot
-                  key={`${idx}-${autoCrop}-${effectiveStreamWidth}`}
+                  key={`${idx}-${autoCrop}-${activeQuality}`}
                   pageIndex={idx}
                   pageUrl={getPageUrl(idx)}
                   isMounted={idx >= currentPage - 3 && idx <= currentPage + 4}
@@ -948,7 +1043,7 @@ export default function ReaderView({
                 {isSplitActive ? (
                   <div className="w-full h-full overflow-hidden relative flex items-center">
                     <MangaPage
-                      key={`${currentPage}-${autoCrop}-${effectiveStreamWidth}`}
+                      key={`${currentPage}-${autoCrop}-${activeQuality}`}
                       src={getPageUrl(currentPage)}
                       alt={`Page ${currentPage + 1} (${showRightHalf ? 'Right' : 'Left'} Half)`}
                       enhanced={mangaEnhancer}
@@ -967,7 +1062,7 @@ export default function ReaderView({
                 ) : (
                   spreadPages.map((idx) => (
                     <MangaPage
-                      key={`${idx}-${autoCrop}-${effectiveStreamWidth}`}
+                      key={`${idx}-${autoCrop}-${activeQuality}`}
                       src={getPageUrl(idx)}
                       alt={`Page ${idx + 1}`}
                       enhanced={mangaEnhancer}

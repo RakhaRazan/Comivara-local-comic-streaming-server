@@ -42,7 +42,8 @@ RenderedPage encode_rendered_page(
     int original_width,
     int original_height,
     bool prefer_webp = true,
-    int quality = 85);
+    int quality = 85,
+    int webp_method = 1);
 
 // Full pipeline: decode -> optional auto-crop -> optional resize -> encode WebP/JPEG.
 RenderedPage process_raw_image_page(

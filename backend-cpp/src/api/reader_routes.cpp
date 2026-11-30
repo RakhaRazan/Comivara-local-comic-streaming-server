@@ -485,10 +485,24 @@ void register_reader_routes(httplib::Server& server, ReaderRouteContext ctx) {
             return;
         }
 
-        const int target_width = parse_target_width(req, 0);
+        int target_width = parse_target_width(req, 0);
         const bool auto_crop = query_bool(req, "auto_crop", false);
 
-        auto rendered = ctx.reader_session.get_page(page_index, target_width, auto_crop);
+        bool prefer_webp = false;
+        if (req.has_param("fmt")) {
+            const std::string fmt = to_lower_ascii(trim_ascii(req.get_param_value("fmt")));
+            if (fmt == "webp") {
+                prefer_webp = true;
+            } else if (fmt == "orig" || fmt == "original" || fmt == "unscaled") {
+                prefer_webp = false;
+                target_width = 0;
+            }
+        } else if ((target_width > 0 || ctx.reader_session.format() == ComicFormat::Pdf) && req.has_header("Accept")) {
+            const std::string accept = to_lower_ascii(req.get_header_value("Accept"));
+            prefer_webp = (accept.find("image/webp") != std::string::npos);
+        }
+
+        auto rendered = ctx.reader_session.get_page(page_index, target_width, auto_crop, prefer_webp);
         if (!rendered.valid()) {
             send_error(res, "Failed to render requested page", 404);
             return;

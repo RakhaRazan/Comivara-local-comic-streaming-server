@@ -28,6 +28,9 @@ export function normalizeStreamQuality(raw) {
   if (raw === '720' || raw === '1280' || raw === '2560' || raw === 'orig') {
     return raw;
   }
+  if (raw === 'original' || raw === 'unscaled' || raw === '0') {
+    return 'orig';
+  }
   return '';
 }
 
@@ -103,9 +106,21 @@ export function getUnifiedReaderSettings(serverSettings = null) {
 export function setUnifiedReaderSetting(key, value) {
   const storageKey = READER_STORAGE_KEYS[key];
   if (!storageKey) return;
-  if (typeof value === 'boolean') {
-    localStorage.setItem(storageKey, value ? '1' : '0');
+  let normalized = value;
+  if (key === 'streamQuality') {
+    normalized = normalizeStreamQuality(String(value));
+    if (!normalized) return;
+  }
+  if (typeof normalized === 'boolean') {
+    localStorage.setItem(storageKey, normalized ? '1' : '0');
   } else {
-    localStorage.setItem(storageKey, String(value));
+    localStorage.setItem(storageKey, String(normalized));
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('comivara:reader-setting-changed', {
+        detail: { key, value: normalized },
+      })
+    );
   }
 }

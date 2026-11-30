@@ -235,6 +235,8 @@ private:
         zip_pages_.clear();
         la_pages_.clear();
         la_name_to_page_idx_.clear();
+        la_raw_window_.clear();
+        la_raw_window_bytes_ = 0;
         disk_cached_pages_.clear();
         use_disk_stream_cache_ = false;
         file_size_ = 0;
@@ -657,7 +659,59 @@ private:
         }
     }
 
+    void store_la_raw_window_locked(int center_index, int page_index, const std::vector<uint8_t>& data) {
+        if (data.empty() || data.size() > kMaxRawWindowBytes) return;
+        const int min_p = center_index - 2;
+        const int max_p = center_index + 3;
+        if (page_index < min_p || page_index > max_p) return;
+
+        auto existing = la_raw_window_.find(page_index);
+        if (existing != la_raw_window_.end()) {
+            la_raw_window_bytes_ -= existing->second.size();
+            existing->second = data;
+            la_raw_window_bytes_ += existing->second.size();
+        } else {
+            la_raw_window_[page_index] = data;
+            la_raw_window_bytes_ += data.size();
+        }
+        evict_la_raw_window_locked(center_index);
+    }
+
+    void evict_la_raw_window_locked(int center_index) {
+        const int min_p = center_index - 2;
+        const int max_p = center_index + 3;
+        for (auto it = la_raw_window_.begin(); it != la_raw_window_.end(); ) {
+            if (it->first < min_p || it->first > max_p) {
+                la_raw_window_bytes_ -= it->second.size();
+                it = la_raw_window_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        while (la_raw_window_bytes_ > kMaxRawWindowBytes && !la_raw_window_.empty()) {
+            // Evict entry furthest from center_index
+            auto victim = la_raw_window_.begin();
+            int max_dist = std::abs(victim->first - center_index);
+            for (auto it = std::next(la_raw_window_.begin()); it != la_raw_window_.end(); ++it) {
+                const int d = std::abs(it->first - center_index);
+                if (d > max_dist) {
+                    max_dist = d;
+                    victim = it;
+                }
+            }
+            la_raw_window_bytes_ -= victim->second.size();
+            la_raw_window_.erase(victim);
+        }
+    }
+
     bool extract_la_page_locked(int target_index, std::vector<uint8_t>& out) {
+        // 0. Check sliding raw-entry RAM window [current - 2, current + 3] for 0 ms sequential/backflip hits
+        if (auto wit = la_raw_window_.find(target_index); wit != la_raw_window_.end() && !wit->second.empty()) {
+            out = wit->second;
+            evict_la_raw_window_locked(target_index);
+            return true;
+        }
+
         // 1. Check progressive disk stream cache first (0 ms seek for solid >1 GB archives)
         if (use_disk_stream_cache_ &&
             target_index >= 0 &&
@@ -666,7 +720,11 @@ private:
             std::ifstream ifs(disk_cache_path_for_page(target_index), std::ios::binary);
             if (ifs) {
                 out.assign(std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>());
-                return !out.empty();
+                if (!out.empty()) {
+                    store_la_raw_window_locked(target_index, target_index, out);
+                    return true;
+                }
+                return false;
             }
         }
 
@@ -691,6 +749,7 @@ private:
                     if (!read_la_entry_data_locked(la_cursor_, out)) {
                         return false;
                     }
+                    store_la_raw_window_locked(target_index, target_index, out);
                     if (use_disk_stream_cache_) {
                         std::ofstream ofs(disk_cache_path_for_page(target_index), std::ios::binary);
                         if (ofs) {
@@ -702,14 +761,22 @@ private:
                     return true;
                 }
 
-                // For solid >1 GB archives, progressively spill passed pages to disk cache
-                // so future jumps never re-decompress gigabytes from offset 0
-                if (use_disk_stream_cache_) {
-                    auto it = la_name_to_page_idx_.find(norm);
-                    if (it != la_name_to_page_idx_.end() &&
-                        !disk_cached_pages_[static_cast<size_t>(it->second)]) {
-                        std::vector<uint8_t> tmp;
-                        if (read_la_entry_data_locked(la_cursor_, tmp) && !tmp.empty()) {
+                auto it = la_name_to_page_idx_.find(norm);
+                const bool in_window = (it != la_name_to_page_idx_.end() &&
+                                        it->second >= target_index - 2 &&
+                                        it->second <= target_index + 3);
+                const bool need_disk_spill = (use_disk_stream_cache_ &&
+                                              it != la_name_to_page_idx_.end() &&
+                                              !disk_cached_pages_[static_cast<size_t>(it->second)]);
+
+                // Buffer entries in the [current - 2, current + 3] window or spill to disk cache
+                if (in_window || need_disk_spill) {
+                    std::vector<uint8_t> tmp;
+                    if (read_la_entry_data_locked(la_cursor_, tmp) && !tmp.empty()) {
+                        if (in_window) {
+                            store_la_raw_window_locked(target_index, it->second, tmp);
+                        }
+                        if (need_disk_spill) {
                             std::ofstream ofs(disk_cache_path_for_page(it->second), std::ios::binary);
                             if (ofs) {
                                 ofs.write(reinterpret_cast<const char*>(tmp.data()),
@@ -717,8 +784,8 @@ private:
                                 disk_cached_pages_[static_cast<size_t>(it->second)] = true;
                             }
                         }
-                        continue;
                     }
+                    continue;
                 }
 
                 archive_read_data_skip(la_cursor_);
@@ -782,8 +849,11 @@ private:
     std::vector<ZipEntryMeta> zip_pages_;
 
     // libarchive mode
+    static constexpr size_t kMaxRawWindowBytes = 64ULL * 1024ULL * 1024ULL;
     std::vector<std::string> la_pages_;
     std::unordered_map<std::string, int> la_name_to_page_idx_;
+    std::unordered_map<int, std::vector<uint8_t>> la_raw_window_;
+    size_t la_raw_window_bytes_ = 0;
     std::unique_ptr<Win64ArchiveStream> la_stream_;
     struct archive* la_cursor_ = nullptr;
     bool use_disk_stream_cache_ = false;

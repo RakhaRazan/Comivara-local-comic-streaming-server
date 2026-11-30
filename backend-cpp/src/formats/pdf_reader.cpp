@@ -736,10 +736,13 @@ private:
         }
 
         if (is_thumbnail) {
-            return encode_rendered_page(decoded, index, orig_w, orig_h, /*prefer_webp=*/false, /*quality=*/82);
+            return encode_rendered_page(decoded, index, orig_w, orig_h, /*prefer_webp=*/false, /*quality=*/82, /*webp_method=*/1);
         }
-        const int quality = (target_width <= 0) ? (prefer_webp ? 92 : 94) : 88;
-        return encode_rendered_page(decoded, index, orig_w, orig_h, prefer_webp, quality);
+        const int webp_method = (target_width <= 0) ? 2 : 1;
+        const int quality = prefer_webp
+            ? ((target_width <= 0) ? 90 : 82)
+            : ((target_width <= 0) ? 94 : 88);
+        return encode_rendered_page(decoded, index, orig_w, orig_h, prefer_webp, quality, webp_method);
     }
 
     mutable std::mutex doc_mutex_;

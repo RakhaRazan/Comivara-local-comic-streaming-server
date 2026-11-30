@@ -38,9 +38,11 @@ public:
     std::wstring current_path() const;
     std::string last_error() const;
 
-    // Fetches page from 5-page RAM cache (0 ms hit) or renders on demand,
+    static constexpr size_t kMaxSessionCacheBytes = 96ULL * 1024ULL * 1024ULL;
+
+    // Fetches page from sliding RAM cache (0 ms hit) or renders on demand,
     // then updates sliding window and wakes background lookahead worker.
-    RenderedPage get_page(int index, int target_width = 0, bool auto_crop = false);
+    RenderedPage get_page(int index, int target_width = 0, bool auto_crop = false, bool prefer_webp = false);
 
     // Extracts cover thumbnail from page 0.
     RenderedPage extract_cover(int max_w, int max_h);
@@ -52,10 +54,12 @@ private:
     struct CacheEntry {
         int target_width = 0;
         bool auto_crop = false;
+        bool prefer_webp = false;
         RenderedPage page;
     };
 
     void evict_outside_window_locked(int center_page);
+    void enforce_cache_budget_locked(int keep_page);
     void worker_loop();
 
     std::filesystem::path stream_cache_dir_;
@@ -66,15 +70,17 @@ private:
     std::string session_id_;
     std::string last_error_;
 
-    // 5-page sliding RAM cache keyed by page_index
+    // Sliding RAM cache keyed by page_index (capped at 96 MB)
     mutable std::mutex cache_mutex_;
     std::unordered_map<int, CacheEntry> cache_;
+    size_t cache_bytes_ = 0;
     std::condition_variable worker_cv_;
     std::thread worker_thread_;
     bool stop_worker_ = false;
     int prefetch_center_ = -1;
     int prefetch_target_width_ = 0;
     bool prefetch_auto_crop_ = false;
+    bool prefetch_prefer_webp_ = false;
     uint64_t prefetch_generation_ = 0;
     std::atomic<int> active_foreground_requests_{0};
 };
@@ -85,7 +91,9 @@ class LRUSessionPool {
 public:
     static constexpr size_t kMaxConcurrentReaders = 6;
     static constexpr int kIdleEvictSeconds = 300; // 5 minutes
-    static constexpr size_t kPerBookPageCacheMax = 5;
+    static constexpr size_t kPerBookPageCacheMax = 8;
+    static constexpr size_t kMaxSessionCacheBytes = 96ULL * 1024ULL * 1024ULL;
+    static constexpr size_t kMaxGlobalPoolCacheBytes = 192ULL * 1024ULL * 1024ULL;
 
     explicit LRUSessionPool(std::filesystem::path stream_cache_dir = {},
                             size_t max_readers = kMaxConcurrentReaders);
@@ -150,17 +158,26 @@ private:
         std::shared_ptr<ComicReader> reader;
         std::chrono::steady_clock::time_point last_used;
 
-        std::mutex render_mutex;
+        std::mutex cache_mutex;
         std::list<CachedPage> page_cache;
+        size_t cached_bytes = 0;
+        int active_page = -1;
+        int active_target_width = 0;
+        bool active_auto_crop = false;
+        bool active_prefer_webp = false;
+        uint64_t prefetch_gen = 0;
     };
 
     std::shared_ptr<Slot> acquire_slot(int64_t comic_id,
                                        const std::wstring& path,
                                        int64_t& out_mtime,
                                        std::string& out_error);
+    void store_page_in_slot(const std::shared_ptr<Slot>& slot, CachedPage entry);
+    void evict_global_cache_to_budget(const Slot* preferred_keep);
     void evict_idle_locked(std::chrono::steady_clock::time_point now,
                            std::vector<std::shared_ptr<Slot>>& evicted);
     void janitor_loop();
+    void prefetch_loop();
 
     std::filesystem::path stream_cache_dir_;
     size_t max_readers_ = kMaxConcurrentReaders;
@@ -168,10 +185,19 @@ private:
     mutable std::mutex pool_mutex_;
     std::list<std::shared_ptr<Slot>> lru_list_;
     std::unordered_map<PoolKey, std::list<std::shared_ptr<Slot>>::iterator, PoolKeyHash> slot_map_;
+    std::atomic<size_t> total_cache_bytes_{0};
+    std::atomic<int> active_foreground_requests_{0};
 
     std::condition_variable janitor_cv_;
     std::thread janitor_thread_;
     bool stop_janitor_ = false;
+
+    std::mutex prefetch_mutex_;
+    std::condition_variable prefetch_cv_;
+    std::thread prefetch_thread_;
+    bool stop_prefetch_ = false;
+    std::shared_ptr<Slot> pending_prefetch_slot_;
+    uint64_t pending_prefetch_gen_ = 0;
 };
 
 } // namespace koma

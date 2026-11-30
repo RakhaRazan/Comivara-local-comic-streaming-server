@@ -5,7 +5,14 @@
 #include <cctype>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
+#if defined(__has_include) && __has_include(<turbojpeg.h>)
+#define KOMA_HAS_TURBOJPEG 1
+#include <turbojpeg.h>
+#else
+#define KOMA_HAS_TURBOJPEG 0
+#endif
 #include <webp/decode.h>
 #include <webp/encode.h>
 
@@ -33,6 +40,99 @@ bool is_webp_magic(const uint8_t* data, size_t size) {
            std::memcmp(data, "RIFF", 4) == 0 &&
            std::memcmp(data + 8, "WEBP", 4) == 0;
 }
+
+bool is_jpeg_magic(const uint8_t* data, size_t size) {
+    return size >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF;
+}
+
+#if KOMA_HAS_TURBOJPEG
+struct TjHandleGuard {
+    tjhandle handle = nullptr;
+    explicit TjHandleGuard(tjhandle h) : handle(h) {}
+    ~TjHandleGuard() {
+        if (handle) tjDestroy(handle);
+    }
+    TjHandleGuard(const TjHandleGuard&) = delete;
+    TjHandleGuard& operator=(const TjHandleGuard&) = delete;
+};
+
+// Decodes JPEG using libjpeg-turbo, optionally selecting the smallest DCT scaling
+// factor whose scaled width >= target_width (and scaled height >= dst_h when max_height > 0).
+DecodedImage decode_jpeg_turbo(const uint8_t* data,
+                               size_t size,
+                               int target_width,
+                               int max_height,
+                               int& out_orig_w,
+                               int& out_orig_h) {
+    DecodedImage img;
+    if (!data || size == 0 || size > static_cast<size_t>(std::numeric_limits<unsigned long>::max())) {
+        return img;
+    }
+
+    TjHandleGuard tj(tjInitDecompress());
+    if (!tj.handle) return img;
+
+    int orig_w = 0;
+    int orig_h = 0;
+    int subsamp = 0;
+    int colorspace = 0;
+    if (tjDecompressHeader3(tj.handle, data, static_cast<unsigned long>(size),
+                            &orig_w, &orig_h, &subsamp, &colorspace) != 0 ||
+        orig_w <= 0 || orig_h <= 0) {
+        return img;
+    }
+
+    out_orig_w = orig_w;
+    out_orig_h = orig_h;
+
+    int decode_w = orig_w;
+    int decode_h = orig_h;
+
+    if (target_width > 0 && orig_w > target_width) {
+        int min_w = target_width;
+        int min_h = 0;
+        if (max_height > 0) {
+            const double sx = static_cast<double>(target_width) / static_cast<double>(orig_w);
+            const double sy = static_cast<double>(max_height) / static_cast<double>(orig_h);
+            const double scale = std::min({1.0, sx, sy});
+            min_w = std::max(1, static_cast<int>(std::lround(orig_w * scale)));
+            min_h = std::max(1, static_cast<int>(std::lround(orig_h * scale)));
+        }
+
+        int num_factors = 0;
+        const tjscalingfactor* factors = tjGetScalingFactors(&num_factors);
+        if (factors && num_factors > 0) {
+            double best_ratio = 1.0;
+            for (int i = 0; i < num_factors; ++i) {
+                const tjscalingfactor sf = factors[i];
+                if (sf.num <= 0 || sf.denom <= 0 || sf.num > sf.denom) continue;
+                const int sw = TJSCALED(orig_w, sf);
+                const int sh = TJSCALED(orig_h, sf);
+                if (sw >= min_w && (min_h <= 0 || sh >= min_h)) {
+                    const double ratio = static_cast<double>(sf.num) / static_cast<double>(sf.denom);
+                    if (ratio < best_ratio) {
+                        best_ratio = ratio;
+                        decode_w = sw;
+                        decode_h = sh;
+                    }
+                }
+            }
+        }
+    }
+
+    img.width = decode_w;
+    img.height = decode_h;
+    img.rgba.resize(static_cast<size_t>(decode_w) * static_cast<size_t>(decode_h) * 4);
+    if (tjDecompress2(tj.handle, data, static_cast<unsigned long>(size),
+                      img.rgba.data(), decode_w, decode_w * 4, decode_h,
+                      TJPF_RGBA, 0) != 0) {
+        img.width = 0;
+        img.height = 0;
+        img.rgba.clear();
+    }
+    return img;
+}
+#endif // KOMA_HAS_TURBOJPEG
 
 void stbi_vec_write_cb(void* context, void* data, int size) {
     if (!context || !data || size <= 0) return;
@@ -109,7 +209,19 @@ DecodedImage decode_image_bytes(const uint8_t* data, size_t size) {
         if (decoded) WebPFree(decoded);
     }
 
-    // 2. JPEG / PNG / GIF / BMP via stb_image
+#if KOMA_HAS_TURBOJPEG
+    // 2. JPEG fast path via libjpeg-turbo SIMD
+    if (is_jpeg_magic(data, size)) {
+        int orig_w = 0;
+        int orig_h = 0;
+        img = decode_jpeg_turbo(data, size, 0, 0, orig_w, orig_h);
+        if (img.valid()) {
+            return img;
+        }
+    }
+#endif
+
+    // 3. Fallback / PNG / GIF / BMP via stb_image
     if (size > static_cast<size_t>(std::numeric_limits<int>::max())) {
         return img;
     }
@@ -340,7 +452,8 @@ RenderedPage encode_rendered_page(
     int original_width,
     int original_height,
     bool prefer_webp,
-    int quality) {
+    int quality,
+    int webp_method) {
     RenderedPage page;
     if (!img.valid()) return page;
 
@@ -350,22 +463,34 @@ RenderedPage encode_rendered_page(
     page.original_width = original_width > 0 ? original_width : img.width;
     page.original_height = original_height > 0 ? original_height : img.height;
 
+    const int clamped_quality = std::clamp(quality, 10, 100);
+
     if (prefer_webp) {
-        uint8_t* webp_out = nullptr;
-        const size_t webp_size = WebPEncodeRGBA(
-            img.rgba.data(),
-            img.width,
-            img.height,
-            img.width * 4,
-            static_cast<float>(std::clamp(quality, 10, 100)),
-            &webp_out);
-        if (webp_size > 0 && webp_out != nullptr) {
-            page.mime_type = "image/webp";
-            page.data.assign(webp_out, webp_out + webp_size);
-            WebPFree(webp_out);
-            return page;
+        WebPConfig config;
+        if (WebPConfigPreset(&config, WEBP_PRESET_DRAWING, static_cast<float>(clamped_quality))) {
+            config.method = std::clamp(webp_method, 0, 6);
+            if (WebPValidateConfig(&config)) {
+                WebPPicture pic;
+                if (WebPPictureInit(&pic)) {
+                    pic.width = img.width;
+                    pic.height = img.height;
+                    WebPMemoryWriter writer;
+                    WebPMemoryWriterInit(&writer);
+                    pic.writer = WebPMemoryWrite;
+                    pic.custom_ptr = &writer;
+                    if (WebPPictureImportRGBA(&pic, img.rgba.data(), img.width * 4) &&
+                        WebPEncode(&config, &pic)) {
+                        page.mime_type = "image/webp";
+                        page.data.assign(writer.mem, writer.mem + writer.size);
+                        WebPMemoryWriterClear(&writer);
+                        WebPPictureFree(&pic);
+                        return page;
+                    }
+                    WebPMemoryWriterClear(&writer);
+                    WebPPictureFree(&pic);
+                }
+            }
         }
-        if (webp_out) WebPFree(webp_out);
     }
 
     // Fallback to JPEG via stb_image_write (convert RGBA -> RGB)
@@ -439,13 +564,26 @@ RenderedPage process_raw_image_page(
         }
     }
 
-    DecodedImage decoded = decode_image_bytes(raw_data, raw_size);
-    if (!decoded.valid()) {
-        return {};
-    }
+    DecodedImage decoded;
+    int orig_w = 0;
+    int orig_h = 0;
 
-    const int orig_w = decoded.width;
-    const int orig_h = decoded.height;
+#if KOMA_HAS_TURBOJPEG
+    if (is_jpeg_magic(raw_data, raw_size)) {
+        // Use DCT fractional scaling when not auto-cropping and downscaling to target_width.
+        const int dct_target_w = auto_crop ? 0 : target_width;
+        const int dct_max_h = auto_crop ? 0 : max_height;
+        decoded = decode_jpeg_turbo(raw_data, raw_size, dct_target_w, dct_max_h, orig_w, orig_h);
+    }
+#endif
+    if (!decoded.valid()) {
+        decoded = decode_image_bytes(raw_data, raw_size);
+        if (!decoded.valid()) {
+            return {};
+        }
+        orig_w = decoded.width;
+        orig_h = decoded.height;
+    }
 
     if (auto_crop) {
         decoded = auto_crop_borders(decoded);
@@ -454,7 +592,9 @@ RenderedPage process_raw_image_page(
         decoded = resize_image(decoded, target_width, max_height);
     }
 
-    return encode_rendered_page(decoded, page_index, orig_w, orig_h, prefer_webp, quality);
+    const int effective_quality = prefer_webp ? (target_width > 0 ? 82 : 90) : quality;
+    const int webp_method = (target_width > 0) ? 1 : 2;
+    return encode_rendered_page(decoded, page_index, orig_w, orig_h, prefer_webp, effective_quality, webp_method);
 }
 
 } // namespace koma
